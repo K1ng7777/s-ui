@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"s-ui/config"
-	"s-ui/database"
-	"s-ui/service"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/alireza0/s-ui/config"
+	"github.com/alireza0/s-ui/database"
+	"github.com/alireza0/s-ui/service"
 
 	"github.com/shirou/gopsutil/v4/net"
 )
@@ -28,7 +31,7 @@ func resetSetting() {
 	}
 }
 
-func updateSetting(port int, path string, subPort int, subPath string) {
+func updateSetting(port int, path string, domain string, certFile string, keyFile string, clearCert bool, subPort int, subPath string) {
 	err := database.InitDB(config.GetDBPath())
 	if err != nil {
 		fmt.Println(err)
@@ -51,6 +54,30 @@ func updateSetting(port int, path string, subPort int, subPath string) {
 			fmt.Println("set path failed:", err)
 		} else {
 			fmt.Println("set path success")
+		}
+	}
+	if domain != "" {
+		err := settingService.SetWebDomain(domain)
+		if err != nil {
+			fmt.Println("set domain failed:", err)
+		} else {
+			fmt.Println("set domain success")
+		}
+	}
+	switch {
+	case clearCert && (certFile != "" || keyFile != ""):
+		fmt.Println("set cert failed: -clearCert cannot be combined with -certFile or -keyFile")
+	case clearCert:
+		if err := settingService.ClearWebCert(); err != nil {
+			fmt.Println("clear cert failed:", err)
+		} else {
+			fmt.Println("clear cert success: the panel serves HTTP after a restart")
+		}
+	case certFile != "" || keyFile != "":
+		if err := settingService.SetWebCert(certFile, keyFile); err != nil {
+			fmt.Println("set cert failed:", err)
+		} else {
+			fmt.Println("set cert success")
 		}
 	}
 	if subPort > 0 {
@@ -91,6 +118,12 @@ func showSetting() {
 	if (*allSetting)["webDomain"] != "" {
 		fmt.Println("\tPanel Domain:\t", (*allSetting)["webDomain"])
 	}
+	if (*allSetting)["webCertFile"] != "" {
+		fmt.Println("\tPanel Cert:\t", (*allSetting)["webCertFile"])
+	}
+	if (*allSetting)["webKeyFile"] != "" {
+		fmt.Println("\tPanel Key:\t", (*allSetting)["webKeyFile"])
+	}
 	if (*allSetting)["webURI"] != "" {
 		fmt.Println("\tPanel URI:\t", (*allSetting)["webURI"])
 	}
@@ -107,6 +140,54 @@ func showSetting() {
 	if (*allSetting)["subURI"] != "" {
 		fmt.Println("\tSub URI:\t", (*allSetting)["subURI"])
 	}
+}
+
+func getPublicIP() string {
+	apis := []string{
+		"https://api64.ipify.org",
+		"https://ip.sb",
+		"https://icanhazip.com",
+		"https://ipinfo.io/ip",
+		"https://checkip.amazonaws.com",
+	}
+	type result struct {
+		ip  string
+		err error
+	}
+	ch := make(chan result, len(apis))
+	var wg sync.WaitGroup
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	for _, api := range apis {
+		wg.Add(1)
+		go func(url string) {
+			defer wg.Done()
+			resp, err := client.Get(url)
+			if err != nil {
+				ch <- result{"", err}
+				return
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				ch <- result{"", err}
+				return
+			}
+			ch <- result{string(body), nil}
+		}(api)
+	}
+
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+
+	for res := range ch {
+		if res.err == nil && res.ip != "" {
+			return strings.TrimSpace(res.ip)
+		}
+	}
+	return ""
 }
 
 func getPanelURI() {
@@ -145,7 +226,6 @@ func getPanelURI() {
 		return
 	}
 	fmt.Println("Local address:")
-	// get ip address
 	netInterfaces, _ := net.Interfaces()
 	for i := 0; i < len(netInterfaces); i++ {
 		if len(netInterfaces[i].Flags) > 2 && netInterfaces[i].Flags[0] == "up" && netInterfaces[i].Flags[1] != "loopback" {
@@ -154,18 +234,14 @@ func getPanelURI() {
 				IP := strings.Split(address.Addr, "/")[0]
 				if strings.Contains(address.Addr, ".") {
 					fmt.Println(Proto + IP + PortText + BasePath)
-				} else if address.Addr[0:6] != "fe80::" {
+				} else if !strings.HasPrefix(address.Addr, "fe80::") {
 					fmt.Println(Proto + "[" + IP + "]" + PortText + BasePath)
 				}
 			}
 		}
 	}
-	resp, err := http.Get("https://api.ipify.org?format=text")
-	if err == nil {
-		defer resp.Body.Close()
-		ip, err := io.ReadAll(resp.Body)
-		if err == nil {
-			fmt.Printf("\nGlobal address:\n%s%s%s%s\n", Proto, ip, PortText, BasePath)
-		}
+	pubIP := getPublicIP()
+	if pubIP != "" {
+		fmt.Printf("\nGlobal address:\n%s%s%s\n", Proto, pubIP, PortText+BasePath)
 	}
 }

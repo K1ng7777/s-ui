@@ -2,13 +2,16 @@ package sub
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
-	"s-ui/database"
-	"s-ui/database/model"
-	"s-ui/service"
-	"s-ui/util"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/alireza0/s-ui/database"
+	"github.com/alireza0/s-ui/database/model"
+	"github.com/alireza0/s-ui/service"
+	"github.com/alireza0/s-ui/util"
 )
 
 type SubService struct {
@@ -17,11 +20,11 @@ type SubService struct {
 }
 
 func (s *SubService) GetSubs(subId string) (*string, []string, error) {
-	var err error
+	return s.getSubs(subId, nil)
+}
 
-	db := database.GetDB()
-	client := &model.Client{}
-	err = db.Model(model.Client{}).Where("enable = true and name = ?", subId).First(client).Error
+func (s *SubService) getSubs(subId string, transform func([]string) []string) (*string, []string, error) {
+	client, err := s.getClientBySubId(subId)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -32,11 +35,17 @@ func (s *SubService) GetSubs(subId string) (*string, []string, error) {
 		clientInfo = s.getClientInfo(client)
 	}
 
-	linksArray := s.LinkService.GetLinks(&client.Links, "all", clientInfo)
+	links, err := dropDisabledLinks(client.Links)
+	if err != nil {
+		return nil, nil, err
+	}
+	linksArray := s.LinkService.GetLinks(&links, "all", clientInfo)
+	if transform != nil {
+		linksArray = transform(linksArray)
+	}
 	result := strings.Join(linksArray, "\n")
 
-	updateInterval, _ := s.SettingService.GetSubUpdates()
-	headers := util.GetHeaders(client, updateInterval)
+	headers := s.getClientHeaders(client)
 
 	subEncode, _ := s.SettingService.GetSubEncode()
 	if subEncode {
@@ -44,6 +53,42 @@ func (s *SubService) GetSubs(subId string) (*string, []string, error) {
 	}
 
 	return &result, headers, nil
+}
+
+// dropDisabledLinks removes the local links of disabled inbounds. They stay
+// stored on the client so that enabling the inbound again brings them back.
+func dropDisabledLinks(raw json.RawMessage) (json.RawMessage, error) {
+	var disabled []string
+	err := database.GetDB().Model(model.Inbound{}).Where("enable = ?", false).Pluck("tag", &disabled).Error
+	if err != nil || len(disabled) == 0 {
+		return raw, err
+	}
+	var links []Link
+	if json.Unmarshal(raw, &links) != nil {
+		return raw, nil
+	}
+	kept := links[:0]
+	for _, link := range links {
+		if link.Type != "local" || !slices.Contains(disabled, link.Remark) {
+			kept = append(kept, link)
+		}
+	}
+	return json.Marshal(kept)
+}
+
+func (j *SubService) getClientBySubId(subId string) (*model.Client, error) {
+	db := database.GetDB()
+	client := &model.Client{}
+	err := db.Model(model.Client{}).Where("enable = true and name = ?", subId).First(client).Error
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+func (s *SubService) getClientHeaders(client *model.Client) []string {
+	updateInterval, _ := s.SettingService.GetSubUpdates()
+	return util.GetHeaders(client, updateInterval)
 }
 
 func (s *SubService) getClientInfo(c *model.Client) string {

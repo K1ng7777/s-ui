@@ -4,8 +4,9 @@ import (
 	"context"
 	"io"
 	"os"
-	suiLog "s-ui/logger"
 	"time"
+
+	suiLog "github.com/alireza0/s-ui/logger"
 
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/common"
@@ -179,7 +180,8 @@ func (l *observableLogger) Log(ctx context.Context, level log.Level, args []any)
 		suiLog.Debug(l.tag, msg)
 	}
 	if (l.filePath != "" || l.writer != os.Stderr) && l.writer != nil {
-		message := l.formatter.Format(ctx, level, l.tag, msg, time.Now())
+		// stdout and the log.output file are written here, not by suiLog
+		message := l.formatter.Format(ctx, level, l.tag, suiLog.SingleLine(msg), time.Now())
 		l.writer.Write([]byte(message))
 	}
 }
@@ -238,4 +240,7 @@ func (l *observableLogger) FatalContext(ctx context.Context, args ...any) {
 
 func (l *observableLogger) PanicContext(ctx context.Context, args ...any) {
 	l.Log(ctx, log.LevelPanic, args)
+}
+
+func (f *defaultFactory) AttachPlatformWriter(platformWriter log.PlatformWriter) {
 }

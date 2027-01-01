@@ -1,9 +1,8 @@
 package cronjob
 
 import (
-	"s-ui/database"
-	"s-ui/logger"
-	"s-ui/service"
+	"github.com/alireza0/s-ui/logger"
+	"github.com/alireza0/s-ui/service"
 )
 
 type DepleteJob struct {
@@ -22,9 +21,9 @@ func (s *DepleteJob) Run() {
 		return
 	}
 	if len(inboundIds) > 0 {
-		err := s.InboundService.RestartInbounds(database.GetDB(), inboundIds)
+		err := s.InboundService.SyncInboundsUsers(inboundIds)
 		if err != nil {
-			logger.Error("unable to restart inbounds: ", err)
+			logger.Error("unable to update inbound users: ", err)
 		}
 	}
 }
